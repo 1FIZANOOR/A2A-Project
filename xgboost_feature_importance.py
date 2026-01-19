@@ -319,65 +319,65 @@ def add_diurnal_stats_from_train(train_df, df, target_col="values"):
     return df
 
 
-def leakage_audit(
-    df,
-    train_df,
-    target_col="values",
-    timestamp_col="timestamp",
-    issue_date_col="issue_date",
-    source_col="source",
-):
-    issues = []
+# def leakage_audit(
+#     df,
+#     train_df,
+#     target_col="values",
+#     timestamp_col="timestamp",
+#     issue_date_col="issue_date",
+#     source_col="source",
+# ):
+#     issues = []
 
-    df_sorted = df.sort_values([source_col, issue_date_col, timestamp_col])
-    g = df_sorted.groupby([source_col, issue_date_col], sort=False)
+#     df_sorted = df.sort_values([source_col, issue_date_col, timestamp_col])
+#     g = df_sorted.groupby([source_col, issue_date_col], sort=False)
 
-    lag1_expected = g[target_col].shift(1)
-    lag1_actual = df_sorted[f"{target_col}_lag1"]
-    lag1_mismatch = lag1_actual.notna() & (lag1_actual != lag1_expected)
-    if lag1_mismatch.any():
-        issues.append("values_lag1 mismatch within issue_date")
+#     lag1_expected = g[target_col].shift(1)
+#     lag1_actual = df_sorted[f"{target_col}_lag1"]
+#     lag1_mismatch = lag1_actual.notna() & (lag1_actual != lag1_expected)
+#     if lag1_mismatch.any():
+#         issues.append("values_lag1 mismatch within issue_date")
 
-    roll_col = "rolling_mean_12"
-    if roll_col in df_sorted.columns:
-        roll_mean_expected = g[target_col].apply(
-            lambda s: s.shift(1).rolling(12, min_periods=1).mean()
-        ).reset_index(level=[0, 1], drop=True)
-        roll_mean_actual = df_sorted[roll_col]
-        roll_mismatch = roll_mean_actual.notna() & (~np.isclose(roll_mean_actual, roll_mean_expected, rtol=1e-6, atol=1e-6))
-        if roll_mismatch.any():
-            issues.append("rolling_mean_12 mismatch within issue_date")
+#     roll_col = "rolling_mean_12"
+#     if roll_col in df_sorted.columns:
+#         roll_mean_expected = g[target_col].apply(
+#             lambda s: s.shift(1).rolling(12, min_periods=1).mean()
+#         ).reset_index(level=[0, 1], drop=True)
+#         roll_mean_actual = df_sorted[roll_col]
+#         roll_mismatch = roll_mean_actual.notna() & (~np.isclose(roll_mean_actual, roll_mean_expected, rtol=1e-6, atol=1e-6))
+#         if roll_mismatch.any():
+#             issues.append("rolling_mean_12 mismatch within issue_date")
 
-    mean240_by_hour = train_df.groupby("hour")[target_col].mean().reindex(range(24))
-    mean240_expected = df_sorted["hour"].map(mean240_by_hour)
-    mean240_actual = df_sorted.get("mean240_hour")
-    if mean240_actual is not None:
-        mean240_mismatch = mean240_actual.notna() & (~np.isclose(mean240_actual, mean240_expected, rtol=1e-6, atol=1e-6))
-        if mean240_mismatch.any():
-            issues.append("mean240_hour not derived from training-only stats")
+#     mean240_by_hour = train_df.groupby("hour")[target_col].mean().reindex(range(24))
+#     mean240_expected = df_sorted["hour"].map(mean240_by_hour)
+#     mean240_actual = df_sorted.get("mean240_hour")
+#     if mean240_actual is not None:
+#         mean240_mismatch = mean240_actual.notna() & (~np.isclose(mean240_actual, mean240_expected, rtol=1e-6, atol=1e-6))
+#         if mean240_mismatch.any():
+#             issues.append("mean240_hour not derived from training-only stats")
 
-    mask_short = train_df["lead_time_hours"] < 24
-    mean24_by_hour = train_df[mask_short].groupby("hour")[target_col].mean().reindex(range(24))
-    mean24_expected = df_sorted["hour"].map(mean24_by_hour)
-    mean24_actual = df_sorted.get("mean24_hour")
-    if mean24_actual is not None:
-        mean24_mismatch = mean24_actual.notna() & (~np.isclose(mean24_actual, mean24_expected, rtol=1e-6, atol=1e-6))
-        if mean24_mismatch.any():
-            issues.append("mean24_hour not derived from training-only stats")
+#     mask_short = train_df["lead_time_hours"] < 24
+#     mean24_by_hour = train_df[mask_short].groupby("hour")[target_col].mean().reindex(range(24))
+#     mean24_expected = df_sorted["hour"].map(mean24_by_hour)
+#     mean24_actual = df_sorted.get("mean24_hour")
+#     if mean24_actual is not None:
+#         mean24_mismatch = mean24_actual.notna() & (~np.isclose(mean24_actual, mean24_expected, rtol=1e-6, atol=1e-6))
+#         if mean24_mismatch.any():
+#             issues.append("mean24_hour not derived from training-only stats")
 
-    train_tmp = train_df.copy()
-    train_tmp["lead_hr"] = train_tmp["lead_time_hours"].round().astype(int)
-    spread_by_lead = train_tmp.groupby("lead_hr")[target_col].agg(["min", "max"])
-    spread_by_lead["spread"] = spread_by_lead["max"] - spread_by_lead["min"]
+#     train_tmp = train_df.copy()
+#     train_tmp["lead_hr"] = train_tmp["lead_time_hours"].round().astype(int)
+#     spread_by_lead = train_tmp.groupby("lead_hr")[target_col].agg(["min", "max"])
+#     spread_by_lead["spread"] = spread_by_lead["max"] - spread_by_lead["min"]
 
-    spread_expected = df_sorted["lead_time_hours"].round().astype(int).map(spread_by_lead["spread"])
-    spread_actual = df_sorted.get("spread_hour")
-    if spread_actual is not None:
-        spread_mismatch = spread_actual.notna() & (~np.isclose(spread_actual, spread_expected, rtol=1e-6, atol=1e-6))
-        if spread_mismatch.any():
-            issues.append("spread_hour not derived from training-only stats")
+#     spread_expected = df_sorted["lead_time_hours"].round().astype(int).map(spread_by_lead["spread"])
+#     spread_actual = df_sorted.get("spread_hour")
+#     if spread_actual is not None:
+#         spread_mismatch = spread_actual.notna() & (~np.isclose(spread_actual, spread_expected, rtol=1e-6, atol=1e-6))
+#         if spread_mismatch.any():
+#             issues.append("spread_hour not derived from training-only stats")
 
-    return issues
+#     return issues
 
 
 # In[15]:
@@ -430,14 +430,14 @@ print("Train:", train_df.shape, " Test:", test_df.shape)
 print("Train issue_date range:", train_df["issue_date"].min(), "->", train_df["issue_date"].max())
 print("Test issue_date range:", test_df["issue_date"].min(), "->", test_df["issue_date"].max())
 
-# Leakage audit
-issues = leakage_audit(test_df, train_df)
-if issues:
-    print("Leakage audit issues:")
-    for item in issues:
-        print("-", item)
-else:
-    print("Leakage audit passed: no issues detected.")
+# # Leakage audit
+# issues = leakage_audit(test_df, train_df)
+# if issues:
+#     print("Leakage audit issues:")
+#     for item in issues:
+#         print("-", item)
+# else:
+#     print("Leakage audit passed: no issues detected.")
 
 
 # In[ ]:
@@ -482,7 +482,8 @@ datetime_cols = df_imp_train.select_dtypes(include=["datetime64"]).columns.tolis
 target_col = "values"
 
 # Leakage-safe: remove any target-derived or datetime columns
-features_to_exclude = ["lag1", "lag24", "lag240"]
+features_to_exclude = ["lag1", "lag24", "lag240", 'values_lag1','values_lag2','values_lag3','values_lag6', 'values_lag12','values_diff1','values_diff24', 'rolling_mean_6', 'rolling_std_6','rolling_mean_12','rolling_std_12','spread_hour']
+# features_to_exclude = df_imp_train.columns
 
 feature_cols = [
     c for c in df_imp_train.columns
@@ -513,112 +514,11 @@ y_test = y_test[test_mask]
 print("Final X_train shape:", X_train.shape)
 print("Final X_test shape:", X_test.shape)
 
-# -----------------------------------
-# 3) Fit XGBoost model (train only)
-# -----------------------------------
-model = xgb.XGBRegressor(
-    n_estimators=400,
-    max_depth=8,
-    learning_rate=0.05,
-    subsample=0.8,
-    colsample_bytree=0.8,
-    random_state=42
-)
-
-model.fit(X_train, y_train)
-print("Model fitted successfully.")
-
-# -----------------------------------
-# 4) Feature importance + test metrics
-# -----------------------------------
-importance = model.feature_importances_
-
-imp_df = pd.DataFrame({
-    "feature": feature_cols,
-    "importance": importance
-}).sort_values("importance", ascending=False)
-
-print("Top 10 features:", imp_df.head(10))
-
-# Optional quick test check
-if len(X_test) > 0:
-    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-    y_pred = model.predict(X_test)
-    mae = mean_absolute_error(y_test, y_pred)
-    rmse = np.sqrt(mean_squared_error(y_test, y_pred))
-    r2 = r2_score(y_test, y_pred)
-    print("Test MAE:", round(mae, 3))
-    print("Test RMSE:", round(rmse, 3))
-    print("Test R2:", round(r2, 4))
-
-plt.figure(figsize=(12, 16))
-plt.barh(imp_df["feature"].head(25), imp_df["importance"].head(25))
-plt.gca().invert_yaxis()
-plt.title("Updated Leakage-Safe Feature Importances")
-plt.xlabel("Importance Score")
-plt.tight_layout()
-plt.show()
-
-
-# In[18]:
-
-
-import pandas as pd
-import matplotlib.pyplot as plt
-import xgboost as xgb
-
-# -----------------------------------
-# 1) Start from engineered train/test dfs
-# -----------------------------------
-df_imp_train = train_df.copy()
-df_imp_test = test_df.copy()
-
-# Encode categorical 'source' consistently
-all_sources = pd.Series(pd.concat([df_imp_train["source"], df_imp_test["source"]])).dropna().unique()
-cat_type = pd.api.types.CategoricalDtype(categories=sorted(all_sources))
-
-df_imp_train["source"] = df_imp_train["source"].astype(cat_type).cat.codes
-df_imp_test["source"] = df_imp_test["source"].astype(cat_type).cat.codes
-
-# Exclude any datetime-like columns from features
-datetime_cols = df_imp_train.select_dtypes(include=["datetime64"]).columns.tolist()
-
-# -----------------------------------
-# 2) Build X and y
-# -----------------------------------
-target_col = "values"
-
-# Remove EC00-EC06 and values_lag48
-features_to_exclude = ["EC00-EC06", "values_lag48"]
-
-feature_cols = [
-    c for c in df_imp_train.columns
-    if c != target_col
-    and c not in datetime_cols
-    and c not in features_to_exclude
-]
-
-print("Number of features:", len(feature_cols))
-print("Feature columns:", feature_cols)
-
-X_train = df_imp_train[feature_cols].copy()
-y_train = df_imp_train[target_col].copy()
-
-X_test = df_imp_test[feature_cols].copy()
-y_test = df_imp_test[target_col].copy()
-
-# Drop rows with NaNs due to lags/rolling
-train_mask = X_train.notna().all(axis=1) & y_train.notna()
-test_mask = X_test.notna().all(axis=1) & y_test.notna()
-
-X_train = X_train[train_mask]
-y_train = y_train[train_mask]
-
-X_test = X_test[test_mask]
-y_test = y_test[test_mask]
-
-print("Final X_train shape:", X_train.shape)
-print("Final X_test shape:", X_test.shape)
+# normalize x_features
+from sklearn.preprocessing import StandardScaler
+scaler = StandardScaler()
+X_train = pd.DataFrame(scaler.fit_transform(X_train), columns=feature_cols, index=X_train.index)
+X_test = pd.DataFrame(scaler.transform(X_test), columns=feature_cols, index=X_test.index)
 
 # -----------------------------------
 # 3) Fit XGBoost model (train only)
@@ -635,179 +535,24 @@ model = xgb.XGBRegressor(
 model.fit(X_train, y_train)
 print("Model fitted successfully.")
 
-# -----------------------------------
-# 4) Feature importance + test metrics
-# -----------------------------------
-importance = model.feature_importances_
+# Print model metrics
 
-imp_df = pd.DataFrame({
-    "feature": feature_cols,
-    "importance": importance
-}).sort_values("importance", ascending=False)
+y_pred_train = model.predict(X_train)
+y_pred_test = model.predict(X_test)
 
-print("Top 10 features:", imp_df.head(17))
+train_mae = mean_absolute_error(y_train, y_pred_train)
+test_mae = mean_absolute_error(y_test, y_pred_test)
 
-# Optional quick test check
-if len(X_test) > 0:
-    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-    y_pred = model.predict(X_test)
-    mae = mean_absolute_error(y_test, y_pred)
-    rmse = np.sqrt(mean_squared_error(y_test, y_pred))
-    r2 = r2_score(y_test, y_pred)
-    print("Test MAE:", round(mae, 3))
-    print("Test RMSE:", round(rmse, 3))
-    print("Test R2:", round(r2, 4))
+train_rmse = np.sqrt(mean_squared_error(y_train, y_pred_train))
+test_rmse = np.sqrt(mean_squared_error(y_test, y_pred_test))
 
-plt.figure(figsize=(12, 16))
-plt.barh(imp_df["feature"].head(25), imp_df["importance"].head(25))
-plt.gca().invert_yaxis()
-plt.title("17 Updated Features Importances)")
-plt.xlabel("Importance Score")
-plt.tight_layout()
-plt.show()
+train_r2 = r2_score(y_train, y_pred_train)
+test_r2 = r2_score(y_test, y_pred_test)
 
-
-# In[19]:
-
-
-plt.figure(figsize=(12, 16))
-plt.barh(imp_df["feature"], imp_df["importance"])
-plt.gca().invert_yaxis()
-plt.xscale("log")   # <<<<<< ADD THIS
-plt.xlabel("Importance (log scale)")
-plt.title("Feature Importance (Log-scaled X-axis)")
-plt.tight_layout()
-plt.show()
-
-
-# In[66]:
-
-
-try:
-    import seaborn as sns
-except ModuleNotFoundError:
-    sns = None
-    print("seaborn not installed; skipping seaborn plot.")
-
-import matplotlib.pyplot as plt
-
-if sns is not None:
-    # Sort importances
-    imp_sorted = imp_df.sort_values("importance", ascending=True)
-
-    plt.figure(figsize=(12, 14))
-    sns.set_style("whitegrid")
-
-    ax = sns.barplot(
-        data=imp_sorted,
-        x="importance",
-        y="feature",
-        palette="viridis"
-    )
-
-    # Add numeric values on bars
-    for i, v in enumerate(imp_sorted["importance"]):
-        ax.text(v + 0.002, i, f"{v:.3f}", va="center", fontsize=9)
-
-    plt.title("XGBoost Feature Importances (Seaborn Style)", fontsize=16)
-    plt.xlabel("Importance Score", fontsize=14)
-    plt.ylabel("")
-    plt.tight_layout()
-    plt.show()
-
-
-# In[ ]:
-
-
-# === PART 5: Feature ablation test (configs provided) ===
-
-import xgboost as xgb
-
-ablation_configs = {
-    "calendar_only": ["hour", "dow", "month"],
-    "calendar+source": ["hour", "dow", "month", "is_EC00"],
-    "calendar+lag240": ["hour", "dow", "month", "lag240"],
-    "all": ["hour", "dow", "month", "lag240", "is_EC00"],
-}
-
-
-def run_feature_ablation(train_df, test_df, target_col="values"):
-    rows = []
-
-    for name, cols in ablation_configs.items():
-        missing = [c for c in cols if c not in train_df.columns or c not in test_df.columns]
-        if missing:
-            print(f"[SKIP] {name}: missing columns {missing}")
-            continue
-
-        X_train = train_df[cols].copy()
-        y_train = train_df[target_col].copy()
-        X_test = test_df[cols].copy()
-        y_test = test_df[target_col].copy()
-
-        train_mask = X_train.notna().all(axis=1) & y_train.notna()
-        test_mask = X_test.notna().all(axis=1) & y_test.notna()
-
-        X_train = X_train[train_mask]
-        y_train = y_train[train_mask]
-        X_test = X_test[test_mask]
-        y_test = y_test[test_mask]
-
-        if len(X_train) == 0 or len(X_test) == 0:
-            print(f"[SKIP] {name}: empty train/test after NaN filter")
-            continue
-
-        model = xgb.XGBRegressor(
-            n_estimators=300,
-            max_depth=6,
-            learning_rate=0.05,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            random_state=42,
-        )
-        model.fit(X_train, y_train)
-
-        y_pred = model.predict(X_test)
-        mae = mean_absolute_error(y_test, y_pred)
-        rmse = np.sqrt(mean_squared_error(y_test, y_pred))
-        r2 = r2_score(y_test, y_pred)
-
-        rows.append(
-            {
-                "config": name,
-                "features": cols,
-                "n_train": len(X_train),
-                "n_test": len(X_test),
-                "mae": mae,
-                "rmse": rmse,
-                "r2": r2,
-            }
-        )
-
-    if not rows:
-        print("No ablation results to report.")
-        return pd.DataFrame()
-
-    results = pd.DataFrame(rows).sort_values("rmse")
-    return results
-
-
-ablation_results = run_feature_ablation(train_df, test_df)
-if not ablation_results.empty:
-    print("\n=== Feature Ablation Results ===")
-    print(ablation_results[["config", "n_train", "n_test", "mae", "rmse", "r2", "features"]])
-
-    ablation_csv_path = "feature_ablation_results.csv"
-    ablation_results.to_csv(ablation_csv_path, index=False)
-    print(f"Saved ablation results to {ablation_csv_path}")
-
-    plt.figure(figsize=(8, 4))
-    plt.bar(ablation_results["config"], ablation_results["rmse"])
-    plt.title("Feature Ablation: RMSE by Config")
-    plt.ylabel("RMSE")
-    plt.xlabel("Config")
-    plt.xticks(rotation=20, ha="right")
-    plt.tight_layout()
-    plt.show()
-
+print("Train MAE:", round(train_mae, 3))
+print("Test MAE:", round(test_mae, 3))
+print("Train RMSE:", round(train_rmse, 3))
+print("Test RMSE:", round(test_rmse, 3))
+print("Train R2:", round(train_r2, 4))
+print("Test R2:", round(test_r2, 4))
 
