@@ -715,3 +715,99 @@ if sns is not None:
     plt.tight_layout()
     plt.show()
 
+
+# In[ ]:
+
+
+# === PART 5: Feature ablation test (configs provided) ===
+
+import xgboost as xgb
+
+ablation_configs = {
+    "calendar_only": ["hour", "dow", "month"],
+    "calendar+source": ["hour", "dow", "month", "is_EC00"],
+    "calendar+lag240": ["hour", "dow", "month", "lag240"],
+    "all": ["hour", "dow", "month", "lag240", "is_EC00"],
+}
+
+
+def run_feature_ablation(train_df, test_df, target_col="values"):
+    rows = []
+
+    for name, cols in ablation_configs.items():
+        missing = [c for c in cols if c not in train_df.columns or c not in test_df.columns]
+        if missing:
+            print(f"[SKIP] {name}: missing columns {missing}")
+            continue
+
+        X_train = train_df[cols].copy()
+        y_train = train_df[target_col].copy()
+        X_test = test_df[cols].copy()
+        y_test = test_df[target_col].copy()
+
+        train_mask = X_train.notna().all(axis=1) & y_train.notna()
+        test_mask = X_test.notna().all(axis=1) & y_test.notna()
+
+        X_train = X_train[train_mask]
+        y_train = y_train[train_mask]
+        X_test = X_test[test_mask]
+        y_test = y_test[test_mask]
+
+        if len(X_train) == 0 or len(X_test) == 0:
+            print(f"[SKIP] {name}: empty train/test after NaN filter")
+            continue
+
+        model = xgb.XGBRegressor(
+            n_estimators=300,
+            max_depth=6,
+            learning_rate=0.05,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            random_state=42,
+        )
+        model.fit(X_train, y_train)
+
+        y_pred = model.predict(X_test)
+        mae = mean_absolute_error(y_test, y_pred)
+        rmse = np.sqrt(mean_squared_error(y_test, y_pred))
+        r2 = r2_score(y_test, y_pred)
+
+        rows.append(
+            {
+                "config": name,
+                "features": cols,
+                "n_train": len(X_train),
+                "n_test": len(X_test),
+                "mae": mae,
+                "rmse": rmse,
+                "r2": r2,
+            }
+        )
+
+    if not rows:
+        print("No ablation results to report.")
+        return pd.DataFrame()
+
+    results = pd.DataFrame(rows).sort_values("rmse")
+    return results
+
+
+ablation_results = run_feature_ablation(train_df, test_df)
+if not ablation_results.empty:
+    print("\n=== Feature Ablation Results ===")
+    print(ablation_results[["config", "n_train", "n_test", "mae", "rmse", "r2", "features"]])
+
+    ablation_csv_path = "feature_ablation_results.csv"
+    ablation_results.to_csv(ablation_csv_path, index=False)
+    print(f"Saved ablation results to {ablation_csv_path}")
+
+    plt.figure(figsize=(8, 4))
+    plt.bar(ablation_results["config"], ablation_results["rmse"])
+    plt.title("Feature Ablation: RMSE by Config")
+    plt.ylabel("RMSE")
+    plt.xlabel("Config")
+    plt.xticks(rotation=20, ha="right")
+    plt.tight_layout()
+    plt.show()
+
+
