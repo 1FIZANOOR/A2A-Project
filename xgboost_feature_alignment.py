@@ -3,6 +3,8 @@
 
 """Lean EC00/EC06 alignment to build a supervised dataset."""
 
+import argparse
+import sys
 import pandas as pd
 from pathlib import Path
 
@@ -10,6 +12,33 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 PAR00Z = BASE_DIR / "historicals" / "volue_residual_load_ec00ens_forecast_DE.parquet"
 PAR06Z = BASE_DIR / "EC_output" / "06Z_extended_0_336h_ALL.parquet"
+ALIGNED_PARQUET = BASE_DIR / "datasets" / "aligned_ec00_ec06_supervised.parquet"
+ALIGNED_COLUMNS = [
+    "asof_day",
+    "target_issue_day",
+    "timestamp",
+    "lead_hours",
+    "x_ec00_prev00",
+    "x_ec06",
+    "y_ec00",
+]
+
+CLI_DEFAULTS = {
+    "par00": PAR00Z,
+    "par06": PAR06Z,
+    "min_issue_day": "2020-01-01",
+    "tz": "Europe/Berlin",
+    "horizon_hours": 336,
+    "keep_na_features": False,
+    "out_parquet": ALIGNED_PARQUET,
+    "no_export": False,
+}
+
+# Set to True to use DEBUG_DEFAULTS when running without CLI args (e.g., VS Code debug)
+USE_DEBUG_DEFAULTS = True
+DEBUG_DEFAULTS = {
+    **CLI_DEFAULTS,
+}
 
 
 def load_clean_ec00ens(path: Path) -> pd.DataFrame:
@@ -144,13 +173,72 @@ def build_supervised_dataset(
     return dataset.sort_values(["target_issue_day", "timestamp"]).reset_index(drop=True)
 
 
+def save_aligned_parquet(dataset_df: pd.DataFrame, out_path: Path) -> Path:
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    aligned = dataset_df[ALIGNED_COLUMNS].copy()
+    aligned.to_parquet(out_path, index=False, compression="snappy")
+    return out_path
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build aligned EC00/EC06 supervised dataset.")
+    parser.add_argument("--par00", type=Path, default=CLI_DEFAULTS["par00"], help="EC00 parquet path.")
+    parser.add_argument("--par06", type=Path, default=CLI_DEFAULTS["par06"], help="EC06_extended parquet path.")
+    parser.add_argument(
+        "--min-issue-day",
+        default=CLI_DEFAULTS["min_issue_day"],
+        help="Minimum issue day (YYYY-MM-DD).",
+    )
+    parser.add_argument("--tz", default=CLI_DEFAULTS["tz"], help="Timezone for normalization.")
+    parser.add_argument(
+        "--horizon-hours",
+        type=int,
+        default=CLI_DEFAULTS["horizon_hours"],
+        help="Forecast horizon in hours.",
+    )
+    parser.add_argument(
+        "--keep-na-features",
+        action="store_true",
+        help="Keep rows with missing features (default drops NaNs).",
+    )
+    parser.add_argument(
+        "--out-parquet",
+        type=Path,
+        default=CLI_DEFAULTS["out_parquet"],
+        help="Output parquet path for aligned dataset.",
+    )
+    parser.add_argument(
+        "--no-export",
+        action="store_true",
+        help="Build dataset without writing parquet.",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    if USE_DEBUG_DEFAULTS and len(sys.argv) == 1:
+        args = argparse.Namespace(**DEBUG_DEFAULTS)
+    long_df = build_long_df(
+        args.par00,
+        args.par06,
+        min_issue_day=args.min_issue_day,
+        tz=args.tz,
+    )
+    dataset_df = build_supervised_dataset(
+        long_df,
+        horizon_hours=args.horizon_hours,
+        dropna_features=not args.keep_na_features,
+    )
+
+    if not args.no_export and args.out_parquet:
+        out_path = save_aligned_parquet(dataset_df, args.out_parquet)
+        print(f"Saved aligned parquet -> {out_path}")
+
+    print(f"Aligned dataset rows: {len(dataset_df)}")
+    print(dataset_df[ALIGNED_COLUMNS].head())
+
+
 if __name__ == "__main__":
-    long_df = build_long_df(PAR00Z, PAR06Z)
-    dataset_df = build_supervised_dataset(long_df)
-
-    feature_cols = ["x_ec00_prev00", "x_ec06", "lead_hours"]
-    X = dataset_df[feature_cols]
-    y = dataset_df["y_ec00"]
-    meta = dataset_df[["asof_day", "target_issue_day", "timestamp"]]
-
-    print(dataset_df.head())
+    main()
