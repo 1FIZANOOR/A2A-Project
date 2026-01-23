@@ -15,6 +15,7 @@ import pandas as pd
 
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.preprocessing import StandardScaler
 from joblib import dump
 
 
@@ -405,10 +406,15 @@ def main() -> None:
     test_df = add_baselines(test_df, blend_weight)
 
     feature_cols = build_feature_list(args.add_time_features)
-    X_train = train_df[feature_cols]
+    X_train = train_df[feature_cols].astype(float)
     y_train = train_df["y_ec00"]
-    X_val = val_df[feature_cols]
-    X_test = test_df[feature_cols]
+    X_val = val_df[feature_cols].astype(float)
+    X_test = test_df[feature_cols].astype(float)
+
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_val_scaled = scaler.transform(X_val)
+    X_test_scaled = scaler.transform(X_test)
 
     pred_cols = ["y_hat_persistence", "y_hat_ec06", "y_hat_blend"]
 
@@ -416,18 +422,18 @@ def main() -> None:
     xgb_model = None
 
     if args.model in {"ridge", "both"}:
-        ridge = train_ridge(X_train, y_train)
-        train_df["y_hat_ridge"] = ridge.predict(X_train)
-        val_df["y_hat_ridge"] = ridge.predict(X_val)
-        test_df["y_hat_ridge"] = ridge.predict(X_test)
+        ridge = train_ridge(X_train_scaled, y_train)
+        train_df["y_hat_ridge"] = ridge.predict(X_train_scaled)
+        val_df["y_hat_ridge"] = ridge.predict(X_val_scaled)
+        test_df["y_hat_ridge"] = ridge.predict(X_test_scaled)
         pred_cols.append("y_hat_ridge")
         dump(ridge, args.out_dir / "ridge.joblib")
 
     if args.model in {"xgb", "both"}:
-        xgb_model = train_xgb(X_train, y_train, args.seed)
-        train_df["y_hat_xgb"] = xgb_model.predict(X_train)
-        val_df["y_hat_xgb"] = xgb_model.predict(X_val)
-        test_df["y_hat_xgb"] = xgb_model.predict(X_test)
+        xgb_model = train_xgb(X_train_scaled, y_train, args.seed)
+        train_df["y_hat_xgb"] = xgb_model.predict(X_train_scaled)
+        val_df["y_hat_xgb"] = xgb_model.predict(X_val_scaled)
+        test_df["y_hat_xgb"] = xgb_model.predict(X_test_scaled)
         pred_cols.append("y_hat_xgb")
         dump(xgb_model, args.out_dir / "xgb.joblib")
 
@@ -484,14 +490,15 @@ def main() -> None:
         asof_day = pd.Timestamp(args.predict_asof_day).normalize()
         infer_df = df[df["asof_day"] == asof_day].copy()
         infer_df = add_baselines(infer_df, blend_weight)
-        X_infer = infer_df[feature_cols]
+        X_infer = infer_df[feature_cols].astype(float)
+        X_infer_scaled = scaler.transform(X_infer)
         infer_cols = ["y_hat_persistence", "y_hat_ec06", "y_hat_blend"]
 
         if ridge is not None:
-            infer_df["y_hat_ridge"] = ridge.predict(X_infer)
+            infer_df["y_hat_ridge"] = ridge.predict(X_infer_scaled)
             infer_cols.append("y_hat_ridge")
         if xgb_model is not None:
-            infer_df["y_hat_xgb"] = xgb_model.predict(X_infer)
+            infer_df["y_hat_xgb"] = xgb_model.predict(X_infer_scaled)
             infer_cols.append("y_hat_xgb")
 
         infer_out = infer_df[
@@ -511,6 +518,10 @@ def main() -> None:
         "test_days": args.test_days,
         "features": feature_cols,
         "blend_weight": blend_weight,
+        "scaler": {
+            "type": "StandardScaler",
+            "fit_on": "train",
+        },
         "predict_asof_day": args.predict_asof_day,
         "make_sample_plots": args.make_sample_plots,
         "n_sample_days": args.n_sample_days,
@@ -528,6 +539,8 @@ def main() -> None:
     }
     with open(args.out_dir / "run_config.json", "w", encoding="utf-8") as f:
         json.dump(run_config, f, indent=2, default=str)
+
+    dump(scaler, args.out_dir / "scaler.joblib")
 
     print("Training complete.")
     print(metrics_df)

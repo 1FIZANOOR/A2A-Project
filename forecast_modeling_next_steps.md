@@ -53,6 +53,8 @@ Optional safe time features (`--add-time-features`, default enabled):
 - `day_of_week` from `target_issue_day`
 - `month` from `target_issue_day`
 
+All model features are standardized via `StandardScaler` fit **only** on the train split, then applied to val/test and inference.
+
 ## 4) Baselines (implemented)
 
 Always computed (and included in outputs):
@@ -79,6 +81,7 @@ Written to `--out-dir` (default: `artifacts/run_001`):
 - `predictions_val.parquet` and `predictions_test.parquet`:
   - `asof_day, target_issue_day, timestamp, lead_hours, y_ec00` + prediction columns
 - `run_config.json`: full run configuration, including the chosen feature list and `blend_weight`
+- `scaler.joblib`: `StandardScaler` fit on train features (applied to val/test/inference)
 
 Optional plotting (`--make-sample-plots`, default enabled):
 
@@ -99,3 +102,20 @@ This is useful for repeatable offline inference, but it is **not** a full produc
 - CLI toggles: add `--no-add-time-features` and `--no-make-sample-plots` (defaults are currently on).
 - Lead-hour strategy: consider binning `lead_hours` for reporting and/or separate horizon-bucket models if warranted.
 - Stronger data QA: explicit checks for `target_issue_day == asof_day + 1`, horizon coverage, duplicate runs, etc., before training.
+
+## 9) Classification variant (implemented in `train_ec00_classification.py`)
+
+This script mirrors the regression training flow but treats the target as **3-class direction**:
+
+- **Target**: `delta = y_ec00 - x_ec00_prev00`
+  - `down` if `delta < -threshold`
+  - `flat` if `|delta| <= threshold`
+  - `up` if `delta > threshold`
+- **Threshold**: set via `--flat-threshold` (default `0.1`, intentionally narrow)
+- **Models**: `LogisticRegression` + `HistGradientBoostingClassifier`
+- **Outputs**: `metrics.csv`, `metrics_by_lead.csv`, `predictions_val.parquet`, `predictions_test.parquet`, `run_config.json`, `scaler.joblib`, and model artifacts
+
+Quick usage:
+
+- Default run: `python train_ec00_classification.py`
+- Tighter/looser neutral band: `python train_ec00_classification.py --flat-threshold 0.05`
