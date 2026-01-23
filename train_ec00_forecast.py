@@ -33,6 +33,14 @@ CLI_DEFAULTS = {
     "test_days": 90,
     "add_time_features": False,
     "predict_asof_day": None,
+    "make_sample_plots": True,
+    "sample_vline_lead_hours": 168.0,
+    "n_sample_days": 5,
+    "sample_seed": 42,
+    "sample_splits": "both",
+    "sample_x_axis": "lead_hours",
+    "max_lead_hours": None,
+    "figures_dir": None,
 }
 
 # Set to True to use DEBUG_DEFAULTS when running without CLI args (e.g., VS Code debug)
@@ -72,6 +80,44 @@ def parse_args() -> argparse.Namespace:
         "--predict-asof-day",
         default=CLI_DEFAULTS["predict_asof_day"],
         help="Generate inference outputs for a specific asof_day (YYYY-MM-DD).",
+    )
+    parser.add_argument(
+        "--make-sample-plots",
+        action="store_true",
+        default=CLI_DEFAULTS["make_sample_plots"],
+        help="Generate Plotly HTML plots for random sample days.",
+    )
+    parser.add_argument(
+        "--sample-vline-lead-hours",
+        type=float,
+        default=CLI_DEFAULTS["sample_vline_lead_hours"],
+        help="Optional vertical line (lead_hours) for sample plots; set to 0 or negative to disable.",
+    )
+    parser.add_argument("--n-sample-days", type=int, default=CLI_DEFAULTS["n_sample_days"])
+    parser.add_argument("--sample-seed", type=int, default=CLI_DEFAULTS["sample_seed"])
+    parser.add_argument(
+        "--sample-splits",
+        choices=["val", "test", "both"],
+        default=CLI_DEFAULTS["sample_splits"],
+        help="Which split(s) to plot sample days from.",
+    )
+    parser.add_argument(
+        "--sample-x-axis",
+        choices=["lead_hours", "timestamp"],
+        default=CLI_DEFAULTS["sample_x_axis"],
+        help="X-axis for sample plots.",
+    )
+    parser.add_argument(
+        "--max-lead-hours",
+        type=float,
+        default=CLI_DEFAULTS["max_lead_hours"],
+        help="Optional cap on lead_hours for plotting.",
+    )
+    parser.add_argument(
+        "--figures-dir",
+        type=Path,
+        default=CLI_DEFAULTS["figures_dir"],
+        help="Output directory for HTML figures (defaults to out_dir/figures).",
     )
     return parser.parse_args()
 
@@ -225,11 +271,112 @@ def build_feature_list(add_time_feats: bool) -> List[str]:
     return base
 
 
+def _safe_plotly_import():
+    try:
+        import plotly.graph_objects as go
+    except Exception as exc:  # pragma: no cover
+        raise ImportError("plotly is required for --make-sample-plots") from exc
+    return go
+
+
+def _sample_days(days: List[pd.Timestamp], n: int, seed: int) -> List[pd.Timestamp]:
+    if n <= 0 or len(days) == 0:
+        return []
+    rng = np.random.default_rng(seed)
+    n = min(n, len(days))
+    idx = rng.choice(len(days), size=n, replace=False)
+    return [days[i] for i in sorted(idx)]
+
+
+def _plot_sample_days(
+    df: pd.DataFrame,
+    *,
+    split_name: str,
+    pred_cols: List[str],
+    out_dir: Path,
+    n_days: int,
+    seed: int,
+    x_axis: str,
+    max_lead_hours: Optional[float],
+    vline_lead_hours: Optional[float],
+) -> List[Path]:
+    go = _safe_plotly_import()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    day_values = sorted(df["target_issue_day"].dropna().unique())
+    sampled_days = _sample_days(day_values, n_days, seed)
+    written = []
+
+    for day in sampled_days:
+        day_df = df[df["target_issue_day"] == day].copy()
+        if max_lead_hours is not None:
+            day_df = day_df[day_df["lead_hours"] <= max_lead_hours]
+        if day_df.empty:
+            continue
+
+        x_vals = day_df[x_axis]
+        fig = go.Figure()
+        fig.add_trace(
+            go.Scatter(
+                x=x_vals,
+                y=day_df["y_ec00"],
+                mode="lines",
+                name="y_ec00",
+                line=dict(color="black", width=3),
+            )
+        )
+        for col in pred_cols:
+            fig.add_trace(
+                go.Scatter(
+                    x=x_vals,
+                    y=day_df[col],
+                    mode="lines",
+                    name=col,
+                )
+            )
+
+        title = f"{split_name} - target_issue_day={pd.Timestamp(day).date().isoformat()}"
+        fig.update_layout(
+            title=title,
+            xaxis_title=x_axis,
+            yaxis_title="y",
+            hovermode="x unified",
+            legend_title_text="series",
+        )
+
+        if x_axis == "lead_hours" and vline_lead_hours is not None and vline_lead_hours > 0:
+            in_range = True
+            if max_lead_hours is not None and vline_lead_hours > max_lead_hours:
+                in_range = False
+            else:
+                lead_min = day_df["lead_hours"].min()
+                lead_max = day_df["lead_hours"].max()
+                if pd.notna(lead_min) and pd.notna(lead_max):
+                    in_range = lead_min <= vline_lead_hours <= lead_max
+            if in_range:
+                fig.add_vline(
+                    x=vline_lead_hours,
+                    line_width=2,
+                    line_dash="dash",
+                    line_color="gray",
+                    annotation_text=f"{vline_lead_hours:g}h",
+                    annotation_position="top right",
+                )
+
+        file_name = f"day_{pd.Timestamp(day).date().isoformat()}.html"
+        out_path = out_dir / file_name
+        fig.write_html(str(out_path), include_plotlyjs="cdn")
+        written.append(out_path)
+
+    return written
+
+
 def main() -> None:
     args = parse_args()
     if USE_DEBUG_DEFAULTS and len(sys.argv) == 1:
         args = argparse.Namespace(**DEBUG_DEFAULTS)
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    figures_dir = args.figures_dir or (args.out_dir / "figures")
 
     df = pd.read_parquet(args.dataset_parquet)
     validate_columns(df)
@@ -297,10 +444,41 @@ def main() -> None:
     lead_df = pd.DataFrame(lead_rows)
     lead_df.to_csv(args.out_dir / "metrics_by_lead.csv", index=False)
 
+    val_preds_out = val_df[
+        ["asof_day", "target_issue_day", "timestamp", "lead_hours", "y_ec00"] + pred_cols
+    ].copy()
+    val_preds_out.to_parquet(args.out_dir / "predictions_val.parquet", index=False)
+
     preds_out = test_df[
         ["asof_day", "target_issue_day", "timestamp", "lead_hours", "y_ec00"] + pred_cols
     ].copy()
     preds_out.to_parquet(args.out_dir / "predictions_test.parquet", index=False)
+
+    if args.make_sample_plots:
+        if args.sample_splits in {"val", "both"}:
+            _plot_sample_days(
+                val_df,
+                split_name="val",
+                pred_cols=pred_cols,
+                out_dir=figures_dir / "sample_days" / "val",
+                n_days=args.n_sample_days,
+                seed=args.sample_seed,
+                x_axis=args.sample_x_axis,
+                max_lead_hours=args.max_lead_hours,
+                vline_lead_hours=args.sample_vline_lead_hours,
+            )
+        if args.sample_splits in {"test", "both"}:
+            _plot_sample_days(
+                test_df,
+                split_name="test",
+                pred_cols=pred_cols,
+                out_dir=figures_dir / "sample_days" / "test",
+                n_days=args.n_sample_days,
+                seed=args.sample_seed + 1,
+                x_axis=args.sample_x_axis,
+                max_lead_hours=args.max_lead_hours,
+                vline_lead_hours=args.sample_vline_lead_hours,
+            )
 
     if args.predict_asof_day:
         asof_day = pd.Timestamp(args.predict_asof_day).normalize()
@@ -334,6 +512,14 @@ def main() -> None:
         "features": feature_cols,
         "blend_weight": blend_weight,
         "predict_asof_day": args.predict_asof_day,
+        "make_sample_plots": args.make_sample_plots,
+        "n_sample_days": args.n_sample_days,
+        "sample_seed": args.sample_seed,
+        "sample_splits": args.sample_splits,
+        "sample_x_axis": args.sample_x_axis,
+        "sample_vline_lead_hours": args.sample_vline_lead_hours,
+        "max_lead_hours": args.max_lead_hours,
+        "figures_dir": str(figures_dir),
         "rows": {
             "train": int(len(train_df)),
             "val": int(len(val_df)),
