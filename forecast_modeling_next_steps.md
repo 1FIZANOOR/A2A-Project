@@ -1,111 +1,101 @@
-# Next Steps: Simple Forecasting (Regression -> XGBoost)
+# Forecast Modeling (EC00): Current Implementation + Next Steps
 
-This document extends `ecmwf_alignment_logic.md` with a **high-level** modeling approach that keeps the dataset **aligned**, **leakage-free**, and **consistent with data availability**.
+This document is the companion to `train_ec00_forecast.py`. It summarizes what is **actually implemented today** (inputs/outputs/splits/models) and calls out future work explicitly. It assumes the aligned dataset contract described in `ecmwf_alignment_logic.md`.
 
-## 1) Problem framing (what we are predicting)
+## 0) Quick usage
 
-Using the current alignment scope, the supervised problem is:
+- Default run (uses `datasets/aligned_ec00_ec06_supervised.parquet`, writes to `artifacts/run_001`): `python train_ec00_forecast.py`
+- Ridge only (avoids the `xgboost` dependency): `python train_ec00_forecast.py --model ridge`
+- XGBoost only: `python train_ec00_forecast.py --model xgb`
+- Offline inference for one day already present in the parquet: `python train_ec00_forecast.py --model ridge --predict-asof-day 2025-10-09`
 
-- **As-of day**: `asof_day = D` (information we are allowed to use)
-- **Target issue day**: `target_issue_day = D+1` (what we want to predict)
-- **Label**: `y_ec00` = `EC00` issued on `target_issue_day`
-- **Features (known on `asof_day`)**:
-  - `x_ec00_prev00` = `EC00` issued on `asof_day`
-  - `x_ec06` = `EC06_extended` issued on `asof_day`
-  - `lead_hours` = `(timestamp - target_issue_day)` in hours (known from the forecast grid)
+## 1) Supervised dataset contract (what the training script consumes)
 
-Key rule: **for every row, features must be computable using only runs available on `asof_day`**.
+`train_ec00_forecast.py` trains from a single, already-aligned parquet (default: `datasets/aligned_ec00_ec06_supervised.parquet`). It requires these columns and drops any rows with missing values in them:
 
-## 2) Data contract (alignment + consistency)
+- `asof_day` (normalized date)
+- `target_issue_day` (normalized date; used for splitting)
+- `timestamp` (datetime)
+- `lead_hours`
+- `x_ec00_prev00`
+- `x_ec06`
+- `y_ec00` (label; only used for train/val/test evaluation)
 
-Treat the supervised dataset as a contract:
+Notes:
 
-- **Primary keys**: (`target_issue_day`, `timestamp`) and (`asof_day`, `timestamp`) for feature joins.
-- **Run selection is day-based**: normalize `issue_date -> issue_day` and join using `issue_day`.
-- **One run per day per source**: ensure each (`source`, `issue_day`) maps to the intended run; otherwise dedup/averaging can mix runs and create inconsistency.
-- **Timezone policy is stable**: convert to a single timezone *before* dropping timezone info; keep timestamps consistent across all sources.
-- **Horizon filtering is explicit**: keep only `0 <= lead_hours < horizon_hours` so the model sees a consistent forecast window.
+- The training script does **not** join/align raw runs; timezone policy, horizon filtering, and run selection must be enforced upstream when building the parquet.
+- The `target_issue_day = asof_day + 1` relationship is assumed to be true in the dataset but is not validated in the training script.
 
-If any of these rules change, update the dataset builder first; do not "fix" misalignment inside the model code.
+## 2) Train/val/test splits (implemented)
 
-## 3) Minimum viable baselines (before ML)
+Splits are time-based by unique `target_issue_day`:
 
-Start with baselines that respect `asof_day`:
+- Rolling windows (default):
+  - test = last `--test-days` target days (default 90)
+  - val = previous `--val-days` target days (default 90)
+  - train = everything earlier
+- Explicit cutoffs (optional): pass both `--train-end YYYY-MM-DD` and `--val-end YYYY-MM-DD`
+  - train: `target_issue_day <= train_end`
+  - val: `train_end < target_issue_day <= val_end`
+  - test: `target_issue_day > val_end`
 
-- **Persistence baseline**: `y_hat = x_ec00_prev00`
-- **Single-source baseline**: `y_hat = x_ec06`
-- **Simple blend**: `y_hat = a*x_ec00_prev00 + (1-a)*x_ec06` (fit `a` on training only)
+## 3) Features (implemented)
 
-These baselines are also your fallbacks at inference time when a feature is missing.
+Base features used by ML models:
 
-## 4) Train/validation/test (avoid leakage by construction)
+- `x_ec00_prev00`
+- `x_ec06`
+- `lead_hours`
 
-Use **time-based splits** by `target_issue_day` (never random splits):
+Optional safe time features (`--add-time-features`, default enabled):
 
-- Train on an initial time span, validate on the next span, test on the most recent span.
-- Optional: use **rolling/expanding** evaluation windows to ensure stability over time.
+- `hour_of_day` from `timestamp`
+- `day_of_week` from `target_issue_day`
+- `month` from `target_issue_day`
 
-Leakage guardrails:
+## 4) Baselines (implemented)
 
-- Do not use any feature derived from `EC00(target_issue_day)` (that is the label).
-- Any engineered feature must be computable on `asof_day` (e.g., `hour_of_day`, `month`, `lead_hours` are OK; future observations are not).
+Always computed (and included in outputs):
 
-## 5) First model: linear regression (keep it boring)
+- `y_hat_persistence = x_ec00_prev00`
+- `y_hat_ec06 = x_ec06`
+- `y_hat_blend = a*x_ec00_prev00 + (1-a)*x_ec06`
 
-Goal: verify the pipeline end-to-end with the simplest model.
+Where `a` is fit once on the training split by least-squares and clipped to `[0, 1]`.
 
-- **Features**: `[x_ec00_prev00, x_ec06, lead_hours]`
-- **Model**: linear regression or ridge regression
-- **Output**: `y_hat_ec00` for each (`target_issue_day`, `timestamp`)
+## 5) Models (implemented)
 
-Keep this stage focused on:
+Selected by `--model {ridge,xgb,both}` (default `both`):
 
-- correctness of joins and horizon filtering,
-- consistent handling of missing values,
-- stable metrics by `lead_hours` (error typically grows with lead time).
+- Ridge regression: `sklearn.linear_model.Ridge(alpha=1.0)` -> `y_hat_ridge` (saved to `ridge.joblib`)
+- XGBoost regression: `xgboost.XGBRegressor(...)` -> `y_hat_xgb` (saved to `xgb.joblib`)
 
-## 6) Second model: XGBoost regression (same contract, more capacity)
+## 6) Evaluation + artifacts (implemented)
 
-Once the regression baseline is stable, swap the estimator:
+Written to `--out-dir` (default: `artifacts/run_001`):
 
-- **Features**: start identical to regression; add only a small set of safe time features if needed
-  - examples: `hour_of_day`, `day_of_week`, `month`, and/or a binned `lead_hours`
-- **Modeling choice**:
-  - single global model with `lead_hours` as a feature (simplest), or
-  - separate models per lead-hour bucket (more work; consider only if needed)
+- `metrics.csv`: MAE/RMSE per split for every prediction column
+- `metrics_by_lead.csv`: MAE/RMSE by exact `lead_hours` (val + test)
+- `predictions_val.parquet` and `predictions_test.parquet`:
+  - `asof_day, target_issue_day, timestamp, lead_hours, y_ec00` + prediction columns
+- `run_config.json`: full run configuration, including the chosen feature list and `blend_weight`
 
-The critical constraint remains unchanged: **no feature may "peek" beyond `asof_day`**.
+Optional plotting (`--make-sample-plots`, default enabled):
 
-## 7) Inference workflow (mirrors training exactly)
+- `figures/sample_days/val/day_YYYY-MM-DD.html`
+- `figures/sample_days/test/day_YYYY-MM-DD.html`
 
-Given today `asof_day = D`:
+Plot controls implemented in the script include `--sample-x-axis {lead_hours,timestamp}`, `--n-sample-days`, `--max-lead-hours`, and `--sample-vline-lead-hours` (default 168h).
 
-1. Load runs available on `D` (`EC00`, `EC06_extended`).
-2. Build the feature grid for `target_issue_day = D+1` and the required `timestamp` horizon.
-3. Compute `lead_hours` from (`timestamp`, `target_issue_day`).
-4. Predict `y_hat_ec00` with the trained model.
-5. If a feature is missing for some rows, fall back to a baseline (and log the coverage rate).
+## 7) Inference (implemented, dataset-backed)
 
-Deliverable output should always carry:
+`--predict-asof-day YYYY-MM-DD` produces `predictions_asof_YYYY-MM-DD.parquet` by filtering the same parquet to `asof_day == YYYY-MM-DD` and running the trained model(s).
 
-- `asof_day`, `target_issue_day`, `timestamp`
-- predictions (`y_hat_ec00`)
-- optional: which fallback was used (if any)
+This is useful for repeatable offline inference, but it is **not** a full production workflow (it does not load raw EC00/EC06 runs or build a new feature grid).
 
-## 8) Operational checks (alignment + availability)
+## 8) Next steps (not implemented in `train_ec00_forecast.py` yet)
 
-Before trusting metrics, add routine checks (as asserts or simple reports):
-
-- Coverage by day: do we have both sources on each `asof_day`?
-- Coverage by horizon: do we have features across the full `0..horizon_hours` window?
-- Duplicate run detection: multiple `issue_date` values within the same (`source`, `issue_day`).
-- "Future feature" check: verify feature `issue_day == asof_day` for every row.
-
-If these checks fail, treat it as a data pipeline bug, not a modeling problem.
-
-## 9) What "done" looks like for the first iteration
-
-- A reproducible dataset build (same inputs -> same rows/columns).
-- Baselines + regression trained and evaluated with time splits.
-- XGBoost trained as a drop-in replacement, showing clear improvements (overall and by `lead_hours`).
-- A deterministic inference step that produces forecasts using only `asof_day` data, with explicit handling for missing inputs.
+- Production inference: build features from raw runs for a given `asof_day` (instead of relying on rows already present in the supervised parquet).
+- CLI toggles: add `--no-add-time-features` and `--no-make-sample-plots` (defaults are currently on).
+- Lead-hour strategy: consider binning `lead_hours` for reporting and/or separate horizon-bucket models if warranted.
+- Stronger data QA: explicit checks for `target_issue_day == asof_day + 1`, horizon coverage, duplicate runs, etc., before training.

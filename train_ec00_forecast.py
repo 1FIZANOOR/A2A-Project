@@ -31,7 +31,7 @@ CLI_DEFAULTS = {
     "val_end": None,
     "val_days": 90,
     "test_days": 90,
-    "add_time_features": False,
+    "add_time_features": True,
     "predict_asof_day": None,
     "make_sample_plots": True,
     "sample_vline_lead_hours": 168.0,
