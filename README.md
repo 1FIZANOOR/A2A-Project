@@ -1,3 +1,7 @@
+## ECMWF → EC00 Classification Pipeline (End-to-End)
+
+
+
 START
 │
 ├── A) Inputs: ECMWF forecast runs (post-cleaning)
@@ -110,3 +114,5 @@ START
 │       └── optional: sample-day HTML plots
 │
 └── END
+
+
