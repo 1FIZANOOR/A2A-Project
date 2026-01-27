@@ -64,11 +64,10 @@ REQUIRED_COLUMNS = [
     "y_ec00",
 ]
 
-CLASS_ORDER = [0, 1, 2]
+CLASS_ORDER = [0, 1]
 CLASS_LABELS = {
     0: "down",
-    1: "flat",
-    2: "up",
+    1: "up",
 }
 
 
@@ -197,16 +196,42 @@ def add_class_target(df: pd.DataFrame, *, flat_threshold: float) -> pd.DataFrame
     out = df.copy()
     delta = out["y_ec00"].astype(float) - out["x_ec00_prev00"].astype(float)
     out["delta_ec00"] = delta
-    out["y_cls"] = np.where(delta > flat_threshold, 2, np.where(delta < -flat_threshold, 0, 1))
+    mask = delta.abs() > flat_threshold
+    out = out.loc[mask].copy()
+    out["y_cls"] = (delta.loc[mask] > 0).astype(int)
     return out
 
 
 def add_baselines(df: pd.DataFrame, *, flat_threshold: float) -> pd.DataFrame:
     out = df.copy()
-    out["y_hat_flat"] = 1
     delta_ec06 = out["x_ec06"].astype(float) - out["x_ec00_prev00"].astype(float)
-    out["y_hat_ec06_dir"] = np.where(delta_ec06 > flat_threshold, 2, np.where(delta_ec06 < -flat_threshold, 0, 1))
+    out["y_hat_ec06_dir"] = (delta_ec06 > 0).astype(int)
     return out
+
+
+def report_lead_coverage(df: pd.DataFrame, *, bins: Optional[List[float]] = None) -> None:
+    if "lead_hours" not in df.columns:
+        print("Lead coverage: missing lead_hours column.")
+        return
+    lead = df["lead_hours"].dropna()
+    if lead.empty:
+        print("Lead coverage: no non-null lead_hours values.")
+        return
+    lead_min = float(lead.min())
+    lead_max = float(lead.max())
+    print(f"Lead coverage: n={len(lead)}, min={lead_min:.2f}h, max={lead_max:.2f}h")
+    if not bins:
+        bins = [0, 24, 72, 168, 336, 720, 999999]
+    labels = []
+    for i in range(len(bins) - 1):
+        left = bins[i]
+        right = bins[i + 1]
+        labels.append(f">={left:g}" if right >= 999998 else f"{left:g}-{right:g}")
+    cut = pd.cut(lead, bins=bins, labels=labels, right=False, include_lowest=True)
+    counts = cut.value_counts(sort=False)
+    print("Lead coverage by bin:")
+    for label, count in counts.items():
+        print(f"  {label}: {int(count)}")
 
 
 def split_by_target_day(
@@ -362,6 +387,17 @@ def _proba_columns(prefix: str) -> List[str]:
     return [f"p_{prefix}_{CLASS_LABELS[c]}" for c in CLASS_ORDER]
 
 
+def _collect_existing_proba_cols(df: pd.DataFrame, prefixes: List[str]) -> List[str]:
+    seen = set()
+    cols: List[str] = []
+    for prefix in prefixes:
+        for col in _proba_columns(prefix):
+            if col in df.columns and col not in seen:
+                seen.add(col)
+                cols.append(col)
+    return cols
+
+
 def _attach_proba_columns(df: pd.DataFrame, prefix: str, proba: np.ndarray) -> pd.DataFrame:
     out = df.copy()
     cols = _proba_columns(prefix)
@@ -478,6 +514,8 @@ def main() -> None:
 
     df = add_class_target(df, flat_threshold=args.flat_threshold)
 
+    report_lead_coverage(df)
+
     split_days = split_by_target_day(
         df,
         train_end=args.train_end,
@@ -495,15 +533,11 @@ def main() -> None:
     test_df = add_baselines(test_df, flat_threshold=args.flat_threshold)
 
     baseline_specs = [
-        ("flat", "y_hat_flat", "flat"),
         ("ec06_dir", "y_hat_ec06_dir", "ec06_dir"),
     ]
 
-    train_df = _attach_proba_columns(train_df, "flat", _one_hot_proba(train_df["y_hat_flat"]))
     train_df = _attach_proba_columns(train_df, "ec06_dir", _one_hot_proba(train_df["y_hat_ec06_dir"]))
-    val_df = _attach_proba_columns(val_df, "flat", _one_hot_proba(val_df["y_hat_flat"]))
     val_df = _attach_proba_columns(val_df, "ec06_dir", _one_hot_proba(val_df["y_hat_ec06_dir"]))
-    test_df = _attach_proba_columns(test_df, "flat", _one_hot_proba(test_df["y_hat_flat"]))
     test_df = _attach_proba_columns(test_df, "ec06_dir", _one_hot_proba(test_df["y_hat_ec06_dir"]))
 
     feature_cols = build_feature_list(args.add_time_features)
@@ -517,7 +551,7 @@ def main() -> None:
     X_val_scaled = scaler.transform(X_val)
     X_test_scaled = scaler.transform(X_test)
 
-    pred_cols = ["y_hat_flat", "y_hat_ec06_dir"]
+    pred_cols = ["y_hat_ec06_dir"]
     model_specs = baseline_specs.copy()
 
     logreg = None
@@ -566,13 +600,17 @@ def main() -> None:
     lead_df = pd.DataFrame(lead_rows)
     lead_df.to_csv(args.out_dir / "metrics_by_lead.csv", index=False)
 
+    proba_prefixes = [p for _, _, p in model_specs if p is not None]
+    val_proba_cols = _collect_existing_proba_cols(val_df, proba_prefixes)
+    test_proba_cols = _collect_existing_proba_cols(test_df, proba_prefixes)
+
     val_preds_out = val_df[
-        ["asof_day", "target_issue_day", "timestamp", "lead_hours", "y_cls"] + pred_cols
+        ["asof_day", "target_issue_day", "timestamp", "lead_hours", "y_cls"] + pred_cols + val_proba_cols
     ].copy()
     val_preds_out.to_parquet(args.out_dir / "predictions_val.parquet", index=False)
 
     test_preds_out = test_df[
-        ["asof_day", "target_issue_day", "timestamp", "lead_hours", "y_cls"] + pred_cols
+        ["asof_day", "target_issue_day", "timestamp", "lead_hours", "y_cls"] + pred_cols + test_proba_cols
     ].copy()
     test_preds_out.to_parquet(args.out_dir / "predictions_test.parquet", index=False)
 
