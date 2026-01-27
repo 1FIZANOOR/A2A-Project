@@ -57,6 +57,20 @@ def add_lead_bins(df: pd.DataFrame, bins: Sequence[float], col: str = "lead_hour
     return out
 
 
+def add_lead_regime(
+    df: pd.DataFrame,
+    *,
+    threshold_hours: float = 168.0,
+    col: str = "lead_hours",
+    out_col: str = "lead_regime",
+) -> pd.DataFrame:
+    out = df.copy()
+    lead = out[col]
+    out[out_col] = np.where(lead < threshold_hours, "pre_168", "post_168")
+    out.loc[lead.isna(), out_col] = np.nan
+    return out
+
+
 def regression_metrics(y_true: pd.Series, y_pred: pd.Series) -> Dict[str, float]:
     mask = y_true.notna() & y_pred.notna()
     if mask.sum() == 0:

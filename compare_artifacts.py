@@ -15,6 +15,7 @@ import pandas as pd
 
 from a2a_eval import (
     add_lead_bins,
+    add_lead_regime,
     calibration_curve_multiclass,
     classification_metrics,
     parse_lead_bins,
@@ -112,6 +113,32 @@ def _lead_binned_metrics(
     return rows
 
 
+def _lead_regime_metrics(
+    df: pd.DataFrame,
+    target_col: str,
+    pred_cols: List[str],
+    task: str,
+    class_labels: Dict[str, str],
+    threshold_hours: float,
+) -> List[dict]:
+    rows: List[dict] = []
+    df_b = add_lead_regime(df, threshold_hours=threshold_hours)
+    for lead_regime, group in df_b.groupby("lead_regime"):
+        if pd.isna(lead_regime):
+            continue
+        for col in pred_cols:
+            if task == "forecast":
+                metrics = regression_metrics(group[target_col], group[col])
+            else:
+                if col == "y_hat_ec06_dir":
+                    proba = None
+                else:
+                    proba = _get_proba(group, col, class_labels)
+                metrics = classification_metrics(group[target_col], group[col], proba)
+            rows.append({"lead_regime": str(lead_regime), "model": col, **metrics})
+    return rows
+
+
 def _overall_metrics(
     df: pd.DataFrame,
     target_col: str,
@@ -193,6 +220,7 @@ def main() -> None:
 
     overall_rows: List[dict] = []
     lead_rows: List[dict] = []
+    regime_rows: List[dict] = []
     calibration_curves: List[Tuple[str, str, str, np.ndarray, np.ndarray]] = []
 
     for run_dir in runs:
@@ -243,6 +271,20 @@ def main() -> None:
             lead_df.insert(0, "run", run_name)
             lead_rows.extend(lead_df.to_dict("records"))
 
+            regime = _lead_regime_metrics(
+                df,
+                target_col,
+                pred_cols,
+                task,
+                class_labels,
+                threshold_hours=168.0,
+            )
+            regime_df = pd.DataFrame(regime)
+            regime_df.insert(0, "split", split)
+            regime_df.insert(0, "task", task)
+            regime_df.insert(0, "run", run_name)
+            regime_rows.extend(regime_df.to_dict("records"))
+
             if task == "classification":
                 for col in pred_cols:
                     if col == "y_hat_ec06_dir":
@@ -256,9 +298,11 @@ def main() -> None:
 
     overall_df = pd.DataFrame(overall_rows)
     lead_df = pd.DataFrame(lead_rows)
+    regime_df = pd.DataFrame(regime_rows)
 
     overall_df.to_csv(out_dir / "leaderboard_overall.csv", index=False)
     lead_df.to_csv(out_dir / "leaderboard_by_lead_bin.csv", index=False)
+    regime_df.to_csv(out_dir / "leaderboard_by_lead_regime.csv", index=False)
 
     html_parts: List[str] = []
     html_parts.append("<h1>A2A Model Comparison Report</h1>")
@@ -306,6 +350,36 @@ def main() -> None:
             fig = _line_plot(go, df_c, "lead_bin", "f1_macro", "model", "Classification: Macro F1 by Lead Bin")
             html_parts.append(fig.to_html(full_html=False, include_plotlyjs=False))
 
+    if not regime_df.empty:
+        if "forecast" in regime_df["task"].unique():
+            df_f = regime_df[regime_df["task"] == "forecast"].copy()
+            df_f = df_f.sort_values(["split", "run", "model", "lead_regime"])
+            df_f = _format_float_cols(df_f, ["mae", "rmse", "bias"])
+            fig = _table_figure(go, df_f, "Forecast: Metrics by Lead Regime (pre_168/post_168)", args.max_rows)
+            html_parts.append(fig.to_html(full_html=False, include_plotlyjs=False))
+
+        if "classification" in regime_df["task"].unique():
+            df_c = regime_df[regime_df["task"] == "classification"].copy()
+            df_c = df_c.sort_values(["split", "run", "model", "lead_regime"])
+            df_c = _format_float_cols(
+                df_c,
+                [
+                    "accuracy",
+                    "balanced_accuracy",
+                    "f1_macro",
+                    "precision_macro",
+                    "recall_macro",
+                    "mcc",
+                    "log_loss",
+                    "brier",
+                    "ece",
+                    "roc_auc",
+                    "pr_auc",
+                ],
+            )
+            fig = _table_figure(go, df_c, "Classification: Metrics by Lead Regime (pre_168/post_168)", args.max_rows)
+            html_parts.append(fig.to_html(full_html=False, include_plotlyjs=False))
+
     if calibration_curves:
         for run_name, split, col, accs, confs in calibration_curves:
             fig = _calibration_plot(
@@ -322,6 +396,7 @@ def main() -> None:
     print(f"Wrote {report_path}")
     print(f"Wrote {out_dir / 'leaderboard_overall.csv'}")
     print(f"Wrote {out_dir / 'leaderboard_by_lead_bin.csv'}")
+    print(f"Wrote {out_dir / 'leaderboard_by_lead_regime.csv'}")
 
 
 if __name__ == "__main__":
