@@ -451,12 +451,30 @@ def main() -> None:
     lead_df.to_csv(args.out_dir / "metrics_by_lead.csv", index=False)
 
     val_preds_out = val_df[
-        ["asof_day", "target_issue_day", "timestamp", "lead_hours", "y_ec00"] + pred_cols
+        [
+            "asof_day",
+            "target_issue_day",
+            "timestamp",
+            "lead_hours",
+            "x_ec00_prev00",
+            "x_ec06",
+            "y_ec00",
+        ]
+        + pred_cols
     ].copy()
     val_preds_out.to_parquet(args.out_dir / "predictions_val.parquet", index=False)
 
     preds_out = test_df[
-        ["asof_day", "target_issue_day", "timestamp", "lead_hours", "y_ec00"] + pred_cols
+        [
+            "asof_day",
+            "target_issue_day",
+            "timestamp",
+            "lead_hours",
+            "x_ec00_prev00",
+            "x_ec06",
+            "y_ec00",
+        ]
+        + pred_cols
     ].copy()
     preds_out.to_parquet(args.out_dir / "predictions_test.parquet", index=False)
 
@@ -502,7 +520,15 @@ def main() -> None:
             infer_cols.append("y_hat_xgb")
 
         infer_out = infer_df[
-            ["asof_day", "target_issue_day", "timestamp", "lead_hours"] + infer_cols
+            [
+                "asof_day",
+                "target_issue_day",
+                "timestamp",
+                "lead_hours",
+                "x_ec00_prev00",
+                "x_ec06",
+            ]
+            + infer_cols
         ].copy()
         infer_path = args.out_dir / f"predictions_asof_{asof_day.date().isoformat()}.parquet"
         infer_out.to_parquet(infer_path, index=False)
