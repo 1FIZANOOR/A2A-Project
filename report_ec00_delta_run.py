@@ -41,10 +41,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sign-eps", type=float, default=0.0)
     parser.add_argument(
         "--magnitude-bins",
-        default="0,0.1,0.5,1.0,999999",
+        default="0,0.05,0.1,0.2,0.4,1.0",
         help="Comma-separated |y_delta| bins.",
     )
-    parser.add_argument("--tail-thresholds", default="0.1,0.5,1.0")
+    parser.add_argument("--tail-thresholds", default="0.05,0.1,0.2")
     parser.add_argument("--rolling-window-days", type=int, default=30)
     parser.add_argument("--max-rows", type=int, default=5000)
     return parser.parse_args()

@@ -45,6 +45,7 @@ CLI_DEFAULTS = {
     "check_target_shift": True,
     "use_transformed_delta": True,
 }
+DELTA_EPS = 1e-6
 
 # Set to True to use DEBUG_DEFAULTS when running without CLI args (e.g., VS Code debug)
 USE_DEBUG_DEFAULTS = True
@@ -133,13 +134,13 @@ def parse_args() -> argparse.Namespace:
         dest="use_transformed_delta",
         action="store_true",
         default=CLI_DEFAULTS["use_transformed_delta"],
-        help="Use asinh-difference target instead of raw delta.",
+        help="Use bounded relative delta target instead of raw delta.",
     )
     parser.add_argument(
         "--no-use-transformed-delta",
         dest="use_transformed_delta",
         action="store_false",
-        help="Disable asinh-difference target and use raw delta.",
+        help="Disable bounded relative delta target and use raw delta.",
     )
     return parser.parse_args()
 
@@ -217,17 +218,27 @@ def check_target_shift(df: pd.DataFrame) -> None:
         )
 
 
-def _level_transform(values: pd.Series, use_transformed_delta: bool) -> pd.Series:
-    series = values.astype(float)
+def _delta_target(
+    new_values: pd.Series,
+    prev_values: pd.Series,
+    *,
+    use_transformed_delta: bool,
+    eps: float = DELTA_EPS,
+) -> pd.Series:
+    new_series = new_values.astype(float)
+    prev_series = prev_values.astype(float)
     if not use_transformed_delta:
-        return series
-    return pd.Series(np.arcsinh(series.to_numpy()), index=series.index)
+        return new_series - prev_series
+    new_arr = new_series.to_numpy()
+    prev_arr = prev_series.to_numpy()
+    denom = np.abs(new_arr) + np.abs(prev_arr) + eps
+    return pd.Series((new_arr - prev_arr) / denom, index=new_series.index)
 
 
 def fit_blend_weight(train_df: pd.DataFrame, *, use_transformed_delta: bool) -> float:
-    x1 = _level_transform(train_df["x_ec00_prev00"], use_transformed_delta)
-    x2 = _level_transform(train_df["x_ec06"], use_transformed_delta)
-    y = _level_transform(train_df["y_ec00"], use_transformed_delta)
+    x1 = train_df["x_ec00_prev00"].astype(float)
+    x2 = train_df["x_ec06"].astype(float)
+    y = train_df["y_ec00"].astype(float)
     denom = np.square(x1 - x2).sum()
     if denom == 0:
         return 0.5
@@ -237,11 +248,12 @@ def fit_blend_weight(train_df: pd.DataFrame, *, use_transformed_delta: bool) -> 
 
 def add_baselines(df: pd.DataFrame, blend_weight: float, *, use_transformed_delta: bool) -> pd.DataFrame:
     out = df.copy()
-    x1 = _level_transform(out["x_ec00_prev00"], use_transformed_delta)
-    x2 = _level_transform(out["x_ec06"], use_transformed_delta)
+    x1 = out["x_ec00_prev00"].astype(float)
+    x2 = out["x_ec06"].astype(float)
     out["y_hat_persistence"] = 0.0
-    out["y_hat_ec06"] = x2 - x1
-    out["y_hat_blend"] = (1.0 - blend_weight) * (x2 - x1)
+    out["y_hat_ec06"] = _delta_target(x2, x1, use_transformed_delta=use_transformed_delta, eps=DELTA_EPS)
+    blend_levels = blend_weight * x1 + (1.0 - blend_weight) * x2
+    out["y_hat_blend"] = _delta_target(blend_levels, x1, use_transformed_delta=use_transformed_delta, eps=DELTA_EPS)
     return out
 
 
@@ -435,10 +447,12 @@ def main() -> None:
     if args.add_time_features:
         df = add_time_features(df)
 
-    if args.use_transformed_delta:
-        df["y_delta"] = _level_transform(df["y_ec00"], True) - _level_transform(df["x_ec00_prev00"], True)
-    else:
-        df["y_delta"] = df["y_ec00"].astype(float) - df["x_ec00_prev00"].astype(float)
+    df["y_delta"] = _delta_target(
+        df["y_ec00"],
+        df["x_ec00_prev00"],
+        use_transformed_delta=args.use_transformed_delta,
+        eps=DELTA_EPS,
+    )
 
     split_days = split_by_target_day(
         df,
@@ -562,12 +576,12 @@ def main() -> None:
         asof_day = pd.Timestamp(args.predict_asof_day).normalize()
         infer_df = df[df["asof_day"] == asof_day].copy()
         infer_df = add_baselines(infer_df, blend_weight, use_transformed_delta=args.use_transformed_delta)
-        if args.use_transformed_delta:
-            infer_df["y_delta"] = _level_transform(infer_df["y_ec00"], True) - _level_transform(
-                infer_df["x_ec00_prev00"], True
-            )
-        else:
-            infer_df["y_delta"] = infer_df["y_ec00"].astype(float) - infer_df["x_ec00_prev00"].astype(float)
+        infer_df["y_delta"] = _delta_target(
+            infer_df["y_ec00"],
+            infer_df["x_ec00_prev00"],
+            use_transformed_delta=args.use_transformed_delta,
+            eps=DELTA_EPS,
+        )
         X_infer = infer_df[feature_cols].astype(float)
         X_infer_scaled = scaler.transform(X_infer)
         infer_cols = ["y_hat_persistence", "y_hat_ec06", "y_hat_blend"]
@@ -606,7 +620,9 @@ def main() -> None:
         "test_days": args.test_days,
         "features": feature_cols,
         "blend_weight": blend_weight,
-        "target": "asinh_diff(y_ec00,x_ec00_prev00)" if args.use_transformed_delta else "y_ec00_minus_x_ec00_prev00",
+        "target": "bounded_relative_delta(y_ec00,x_ec00_prev00)"
+        if args.use_transformed_delta
+        else "y_ec00_minus_x_ec00_prev00",
         "scaler": {
             "type": "StandardScaler",
             "fit_on": "train",
@@ -622,6 +638,7 @@ def main() -> None:
         "figures_dir": str(figures_dir),
         "check_target_shift": args.check_target_shift,
         "use_transformed_delta": args.use_transformed_delta,
+        "delta_eps": DELTA_EPS,
         "rows": {
             "train": int(len(train_df)),
             "val": int(len(val_df)),
