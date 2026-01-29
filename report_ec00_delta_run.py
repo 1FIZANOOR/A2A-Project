@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from a2a_eval import add_lead_bins, parse_lead_bins, regression_metrics
+from train_ec00_delta_forecast import CLI_DEFAULTS
 
 
 def _safe_plotly_import():
@@ -26,7 +27,7 @@ def _safe_plotly_import():
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Generate a delta forecast HTML report for one run.")
-    parser.add_argument("--run-dir", type=Path, default=Path("artifacts") / "run_delta_001")
+    parser.add_argument("--run-dir", type=Path, default=CLI_DEFAULTS["out_dir"])
     parser.add_argument("--out-path", type=Path, default=None)
     parser.add_argument("--splits", default="val,test", help="Comma-separated splits (val,test).")
     parser.add_argument("--lead-min", type=float, default=0.0)
