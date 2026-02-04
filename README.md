@@ -115,4 +115,16 @@ START
 │
 └── END
 
+## WK+1 Opening Trend Forecast (EC00 + EC06_extended)
 
+Build the supervised daily dataset (writes `datasets/wk1_opening_trend_supervised.parquet`):
+
+- `python build_ec06_wk1_opening_trend_dataset.py`
+
+Train models and write artifacts (default `artifacts/run_wk1_trend_001/`):
+
+- `python train_ec06_wk1_opening_trend_forecast.py --model ridge`
+
+Generate a single-run HTML report:
+
+- `python report_wk1_opening_trend_run.py --run-dir artifacts/run_wk1_trend_001`

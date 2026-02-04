@@ -2319,3 +2319,11 @@ Historical/part-f160d1b3f6c24986b5d918d6ffb17aea.parquet
 Historical/part-fdcf2d82d3974be197cbb0a587d0b5e8.parquet
 __pycache__/a2a_eval.cpython-312.pyc
 __pycache__/train_ec00_delta_forecast.cpython-312.pyc
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
+# Local scratch files
+tmp_delete_test.txt
