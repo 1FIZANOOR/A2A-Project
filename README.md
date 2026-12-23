@@ -1,4 +1,18 @@
 
+# Machine Learning for ECMWF Forecast Revision Prediction and Energy Market Analytics
+
+## Project Overview
+
+This project investigates the predictability of ECMWF forecast revisions using statistical modelling, machine learning, and deep learning techniques, with applications in European electricity market analytics.
+
+The framework integrates historical EC00 and EC06 forecast runs to construct temporally aligned supervised learning datasets and anticipate subsequent forecast revisions across multiple forecast horizons.
+
+The repository explores classification, regression, deep learning-based forecasting, uncertainty analysis, feature importance, and baseline benchmarking, supported by chronological model validation and automated analytical reporting.
+
+## Research Objective
+
+To evaluate whether previously available forecast information can improve the prediction of subsequent residual-load forecast revisions and provide additional predictive information for energy market applications.
+
 # ECMWF → EC00 Classification Pipeline (End-to-End)
 
 ```text
